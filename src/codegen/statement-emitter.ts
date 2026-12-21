@@ -194,6 +194,11 @@ export class StatementEmitter {
         init = " = {0}";
       }
     }
+    // Untyped/uninitialized locals like `let i;` are commonly used as numeric loop counters; default to double.
+    if (!initExpr && !node.isStatic && (type === "Value" || !type) && (!node.type || node.type === "Value" || node.type === "any")) {
+      type = "double";
+      init = " = 0";
+    }
     const qualifier = node.isStatic ? "static " : "";
     if (node.name) {
       this.exprEmitter.declareVar(node.name, type);
@@ -503,13 +508,40 @@ export class StatementEmitter {
        (node.init?.init?.right?.kind === "property_access" &&
         node.init?.init?.right?.property === "length"));
 
-    if (isIndexLoop && node.init?.name && node.init?.type === "double") {
+    if (isIndexLoop) {
       // Override type from double to int32_t for index loops
       const varName = node.init.name;
       const initExpr = node.init?.init ? this.exprEmitter.emit(node.init.init) : "0";
       init = `int32_t ${varName} = (int32_t)(${initExpr})`;
       // Re-declare with int32_t type
       this.exprEmitter.declareVar(varName, "int32_t");
+    } else if (node.init?.kind === "variable_decl") {
+      const varName = node.init.name;
+      const initExpr = node.init?.init ? this.exprEmitter.emit(node.init.init) : "";
+      const declaredType = node.init.type || "Value";
+      // Promote untyped numeric loop counters (e.g. `let i = 0`) to double so
+      // for-loop init/condition/update emit as valid C numeric operations.
+      if ((declaredType === "Value" || !declaredType) && initExpr !== "" && this.isLikelyNumericExpr(initExpr, node.init.init)) {
+        init = `double ${varName} = (double)(${initExpr})`;
+        this.exprEmitter.declareVar(varName, "double");
+        if (initExpr) this.exprEmitter.declareVarInit(varName, initExpr);
+      }
+    } else if (node.init?.kind === "assignment" && node.init.target?.kind === "identifier") {
+      const varName = node.init.target.name;
+      const initExpr = node.init.value ? this.exprEmitter.emit(node.init.value) : (node.init.init ? this.exprEmitter.emit(node.init.init) : "");
+      const varType = this.exprEmitter.getVarType(varName);
+      // Loop counter was declared earlier (e.g. `let i; for (i=0; ...)`): assign to it,
+      // don't shadow with a new declaration.
+      if (this.isLikelyNumericExpr(initExpr, node.init.value || node.init.init)) {
+        if (varType === "Value" || !varType) {
+          // Promote untyped loop counters to numeric so condition/update work in C.
+          init = `${varName} = (double)(${initExpr})`;
+          this.exprEmitter.declareVar(varName, "double");
+        } else {
+          init = `${varName} = (${initExpr})`;
+        }
+        if (initExpr) this.exprEmitter.declareVarInit(varName, initExpr);
+      }
     }
 
     const condition = node.condition
@@ -532,6 +564,28 @@ export class StatementEmitter {
       body = body.replace(/\n\}$/, `\n  ts_gc_maybe_collect();\n}`);
     }
     return `for (${init}; ${condition}; ${update}) ${body}`;
+  }
+
+  private isLikelyNumericExpr(expr: string, node?: CNode): boolean {
+    if (!expr) return false;
+    const t = expr.trim();
+    if (/^[+-]?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(t)) return true;
+    if (/^ts_to_number\(/.test(t) || /^\(int32_t\)\(/.test(t) || /^\(double\)\(/.test(t)) return true;
+    if (node) {
+      if (node.kind === "number_literal") return true;
+      if (node.kind === "binary_expression" && ["+", "-", "*", "/", "%"].includes(node.operator || "")) {
+        if (node.leftType === "string" || node.rightType === "string") return false;
+        return true;
+      }
+      if (node.kind === "identifier") {
+        const vt = this.exprEmitter.getVarType(node.name);
+        return vt === "double" || vt === "number" || vt === "int" || vt === "int32_t";
+      }
+    }
+    if (!t.includes("ts_string") && !t.includes("TSString") && !t.includes("ts_value_") && /[+\-*/%]/.test(t)) {
+      return /^[+\-*/%().\d\sA-Za-z_]+$/.test(t);
+    }
+    return false;
   }
 
   private emitForOfStatement(node: CNode): string {

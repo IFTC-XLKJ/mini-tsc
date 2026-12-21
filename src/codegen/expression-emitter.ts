@@ -1936,7 +1936,7 @@ export class ExpressionEmitter {
       let moduleName = callee.object.name;
       const nsPath = this.namespaceModulePaths.get(callee.object.name);
       const nsBuiltin = nsPath && nsPath.startsWith("node:") ? nsPath.slice("node:".length) : null;
-      const builtinModules = ["fs", "path", "process", "os", "http", "net", "child_process", "events", "readline", "assert", "crypto", "worker_threads", "chalk", "sqlite", "ffi", "webview", "mouse", "quickjs", "7zip"];
+      const builtinModules = ["fs", "path", "process", "os", "http", "net", "child_process", "events", "readline", "assert", "crypto", "worker_threads", "chalk", "sqlite", "ffi", "webview", "mouse", "quickjs", "7zip", "ffmpeg"];
       if (nsBuiltin && builtinModules.includes(nsBuiltin)) {
         moduleName = nsBuiltin;
       }
@@ -2070,6 +2070,19 @@ export class ExpressionEmitter {
             while (args.length < required) {
               args.push("ts_value_null()");
             }
+          }
+        }
+
+        // ffmpeg: pad omitted trailing options to null.
+        // version/isAvailable take no args (C: void).
+        if (moduleName === "ffmpeg") {
+          const ffRequired: Record<string, number> = {
+            run: 2, exec: 2, ffprobe: 2, probe: 2,
+            version: 0, isAvailable: 0,
+          };
+          const required = ffRequired[callee.property];
+          if (required !== undefined) {
+            while (args.length < required) args.push("ts_value_null()");
           }
         }
 
@@ -3952,7 +3965,7 @@ export class ExpressionEmitter {
       if (imported && !this.localSymbols.has(callee.name)) callName = imported;
       // Wrap arguments for imported Node builtin function calls (e.g. dlopen from ffi)
       const isBuiltinImport = imported && !this.localSymbols.has(callee.name) &&
-        /^(node_(?:fs|path|process|os|http|net|child_process|events|readline|assert|crypto|worker_threads|chalk|sqlite|ffi|mouse)_)/.test(imported);
+        /^(node_(?:fs|path|process|os|http|net|child_process|events|readline|assert|crypto|worker_threads|chalk|sqlite|ffi|mouse|webview|quickjs|7zip|ffmpeg)_)/.test(imported);
       const calleeVarType = this.varTypes.get(callee.name) || this.varTypes.get(sanitizeCIdentifier(callee.name));
       const calleeIsLocalValue = this.localSymbols.has(callee.name) &&
         (calleeVarType === "Value" || calleeVarType === "any" || calleeVarType === "unknown");
@@ -4063,6 +4076,17 @@ export class ExpressionEmitter {
           while (args.length < 4) args.push("ts_value_null()");
         }
       }
+      // ffmpeg builtins: pad omitted trailing options when called as imported identifiers
+      if (isBuiltinImport && imported?.startsWith("node_ffmpeg_")) {
+        const ffNamed: Record<string, number> = {
+          run: 2, exec: 2, ffprobe: 2, probe: 2,
+          version: 0, isAvailable: 0,
+        };
+        const required = ffNamed[callee.name];
+        if (required !== undefined) {
+          while (args.length < required) args.push("ts_value_null()");
+        }
+      }
       // formatHelp(command, config?) — pad missing config
       if (callName.includes("formatHelp") || callee.name === "formatHelp") {
         while (args.length < 2) args.push("ts_value_undefined()");
@@ -4161,6 +4185,7 @@ export class ExpressionEmitter {
             "isInternalThread", "SHARE_ENV", "resourceLimits", "locks",
             "level", "enabled",
             "isAvailable",
+            "version",
           ]);
           if (zeroArgGetters.has(node.property)) {
             return `${funcName}()`;
@@ -4188,7 +4213,7 @@ export class ExpressionEmitter {
     // must emit as function calls: node_process_argv()
     if (node.object.kind === "identifier") {
       const moduleName = node.object.name;
-      const builtinModules = ["fs", "path", "process", "os", "http", "net", "child_process", "events", "readline", "assert", "crypto", "worker_threads", "chalk", "sqlite", "ffi", "webview", "mouse", "quickjs", "7zip"];
+      const builtinModules = ["fs", "path", "process", "os", "http", "net", "child_process", "events", "readline", "assert", "crypto", "worker_threads", "chalk", "sqlite", "ffi", "webview", "mouse", "quickjs", "7zip", "ffmpeg"];
       if (builtinModules.includes(moduleName) && this.canTreatAsBuiltinModule(moduleName)) {
         const funcName = `node_${moduleName}_${node.property}`;
         this._lastBuiltinCall = funcName;
@@ -4203,6 +4228,7 @@ export class ExpressionEmitter {
           "isInternalThread", "SHARE_ENV", "resourceLimits", "locks",
           "level", "enabled",
           "isAvailable",
+          "version",
         ]);
         if (zeroArgGetters.has(node.property)) {
           return `${funcName}()`;

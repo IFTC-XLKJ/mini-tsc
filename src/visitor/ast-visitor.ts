@@ -611,7 +611,7 @@ export class AstVisitor {
       "fs", "path", "http", "https", "net", "os", "process", "child_process",
       "crypto", "url", "util", "events", "stream", "buffer", "querystring",
       "assert", "constants", "module", "repl", "tty", "zlib", "readline",
-      "worker_threads", "chalk", "sqlite", "ffi", "webview", "uuid", "ctype", "mouse", "quickjs", "7zip",
+      "worker_threads", "chalk", "sqlite", "ffi", "webview", "uuid", "ctype", "mouse", "quickjs", "7zip", "ffmpeg",
     ]);
     if (NODE_BUILTINS.has(specifier)) {
       // Default import: import chalk from "chalk"
@@ -795,7 +795,7 @@ export class AstVisitor {
         const builtinModules = [
           "fs", "path", "process", "os", "http", "net", "child_process",
           "events", "readline", "assert", "crypto", "worker_threads",
-          "mouse", "7zip",
+          "mouse", "7zip", "ffmpeg",
         ];
         let initExpr: ts.Expression | undefined = decl.initializer;
         if (initExpr && ts.isAwaitExpression(initExpr)) {

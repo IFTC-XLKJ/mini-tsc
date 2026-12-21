@@ -33,6 +33,11 @@ program
   .option("--keep-c", "Keep generated .c/.h files")
   .option("--clang-args <args>", "Extra args to pass to clang")
   .option("--zip", "Create a zip archive of the build output after linking")
+  .option("--node", "With --shared: generate a Node.js binding wrapper (uses koffi)")
+  .option("--node-koffi", "With --shared: generate a Node.js binding wrapper using koffi")
+  .option("--node-ffi", "With --shared: generate a Node.js binding wrapper using built-in experimental node:ffi")
+  .option("--deno", "With --shared: generate a Deno binding wrapper (Deno.dlopen)")
+  .option("--bun", "With --shared: generate a Bun binding wrapper (bun:ffi)")
   .action(async (entry: string, opts: any) => {
     // Load app.json build metadata (name / icon / author / …) when present
     const entryDir = path.dirname(path.resolve(entry));
@@ -63,6 +68,21 @@ program
       }
     }
 
+    // Runtime binding wrappers (--node / --node-koffi / --node-ffi / --deno / --bun)
+    // are only meaningful for shared libraries. For Node.js, --node-ffi wins over
+    // --node-koffi, and both win over the generic --node alias (which means koffi);
+    // different runtimes can be combined.
+    const ffiTargets: Array<"node-ffi" | "node-koffi" | "deno" | "bun"> = [];
+    if (opts.nodeFfi) ffiTargets.push("node-ffi");
+    else if (opts.nodeKoffi || opts.node) ffiTargets.push("node-koffi");
+    if (opts.deno) ffiTargets.push("deno");
+    if (opts.bun) ffiTargets.push("bun");
+    if (ffiTargets.length > 0 && !opts.shared) {
+      console.log(
+        "mini-tsc: warning: --node/--node-koffi/--node-ffi/--deno/--bun require --shared; ignoring them"
+      );
+    }
+
     const options: CompilerOptions = {
       entry,
       output,
@@ -76,6 +96,7 @@ program
       projectRoot: PROJECT_ROOT,
       appBuild,
       zip: opts.zip,
+      ffiTargets: opts.shared ? ffiTargets : [],
     };
 
     const driver = new CompilerDriver();
@@ -116,6 +137,12 @@ program
       }
       if (result.zipPath) {
         console.log(`  ${path.resolve(result.zipPath)}`);
+      }
+      if (result.wrapperPaths && result.wrapperPaths.length > 0) {
+        console.log(`  runtime bindings:`);
+        for (const p of result.wrapperPaths) {
+          console.log(`    ${path.resolve(p)}`);
+        }
       }
     } else {
       console.log(`\n✗ Compilation failed`);

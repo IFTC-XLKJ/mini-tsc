@@ -18,6 +18,16 @@ import {
   allBuiltinCNames,
   type FeatureUsage,
 } from "./feature-usage.js";
+import {
+  collectFfiBindings,
+  ffiShimNeeded,
+  generateFfiShimC,
+  generateFfiWrapper,
+  FFI_RUNTIME_SUFFIX,
+  type FfiBinding,
+  type FfiRuntime,
+  type FfiSkipped,
+} from "../codegen/ffi-bindings.js";
 
 /** Optional binary metadata from app.json `build` (name, icon, version info, …). */
 export interface AppBuildMetadata {
@@ -55,6 +65,8 @@ export interface CompilerOptions {
   appBuild?: AppBuildMetadata;
   /** Compile a zip archive of the build output after linking. */
   zip?: boolean;
+  /** Generate TypeScript binding wrappers for these runtimes (shared libraries only). */
+  ffiTargets?: FfiRuntime[];
 }
 
 export interface CompilerResult {
@@ -64,6 +76,8 @@ export interface CompilerResult {
   verbose: string[];
   outputPath?: string;
   zipPath?: string;
+  /** Generated libxxx-<runtime>.ts wrapper paths, when FFI targets were requested. */
+  wrapperPaths?: string[];
 }
 
 /** Simple scope stack for variable resolution */
@@ -292,10 +306,46 @@ export class CompilerDriver {
       kind: "c",
     });
 
+    // 8b. Collect FFI bindings for runtime wrappers (--node/--deno/--bun with --shared)
+    const ffiTargets: FfiRuntime[] = options.shared ? options.ffiTargets ?? [] : [];
+    let ffiBindings: FfiBinding[] = [];
+    let ffiSkipped: FfiSkipped[] = [];
+    if (ffiTargets.length > 0) {
+      const entrySourceFile = sourceFiles.find(
+        sf => sf.fileName === entryFilePath || sf.fileName.endsWith(entryFilePath)
+      );
+      const entryInfo = unitModuleInfos.find(u => u.unit.filePath === entryFilePath);
+      if (entrySourceFile && entryInfo) {
+        const collected = collectFfiBindings(
+          entrySourceFile,
+          checker,
+          entryInfo.moduleInfo.exports,
+          entryUnit
+        );
+        ffiBindings = collected.bindings;
+        ffiSkipped = collected.skipped;
+        for (const s of ffiSkipped) {
+          verbose.push(`FFI wrapper: skipped ${s.name} (${s.reason})`);
+        }
+        if (ffiShimNeeded(ffiBindings)) {
+          allFiles.push({ path: "ffi_shim.c", content: generateFfiShimC(), kind: "c" });
+        }
+      } else {
+        verbose.push("FFI wrapper: entry module not found; no bindings generated");
+      }
+    }
+
     // 9. Write files and invoke clang if output path specified
+    const wrapperPaths: string[] = [];
     if (options.output) {
       try {
         await this.writeAndCompile(allFiles, options, featureUsage);
+        if (ffiTargets.length > 0) {
+          const initSymbol = `${this.filePathToModuleName(entryFilePath)}_init_library`;
+          wrapperPaths.push(
+            ...this.writeFfiWrappers(options, ffiTargets, ffiBindings, ffiSkipped, initSymbol)
+          );
+        }
       } catch (e: any) {
         diagnostics.push(`clang error: ${e.message || e}`);
       }
@@ -341,7 +391,7 @@ export class CompilerDriver {
       }
     }
 
-    return { success: diagnostics.length === 0, files: allFiles, diagnostics, verbose, outputPath, zipPath };
+    return { success: diagnostics.length === 0, files: allFiles, diagnostics, verbose, outputPath, zipPath, wrapperPaths };
   }
 
   private generateRuntimeFiles(usage: FeatureUsage): EmitFile[] {
@@ -1015,6 +1065,53 @@ extern TsErrorContext _ts_current_error;
     lines.push('');
     lines.push(`#endif /* ${guard} */`);
     return lines.join('\n');
+  }
+
+  /**
+   * Write the generated libxxx-<runtime>.ts binding wrappers next to the
+   * compiled shared library. Called only after a successful link.
+   */
+  private writeFfiWrappers(
+    options: CompilerOptions,
+    targets: FfiRuntime[],
+    bindings: FfiBinding[],
+    skipped: FfiSkipped[],
+    initSymbol: string
+  ): string[] {
+    const outDir = options.outDir || "./out";
+    let outputDir = outDir;
+    let outputName = options.output || "output";
+    if (path.isAbsolute(outputName)) {
+      outputDir = path.dirname(outputName);
+      outputName = path.basename(outputName);
+    }
+    if (options.appBuild?.productName && (options.output === "output" || !options.output)) {
+      outputName = options.appBuild.productName;
+    }
+    const isWindows = (options.target || process.platform) === "win32" || options.target === "windows";
+    const ext = isWindows ? ".dll" : ".so";
+    const stem = path.basename(path.resolve(options.entry), path.extname(options.entry));
+
+    if (!fs.existsSync(outputDir)) {
+      fs.mkdirSync(outputDir, { recursive: true });
+    }
+
+    const written: string[] = [];
+    for (const runtime of targets) {
+      const fileName = `lib${stem}-${FFI_RUNTIME_SUFFIX[runtime]}.ts`;
+      const content = generateFfiWrapper(runtime, {
+        stem,
+        libraryFile: `${outputName}${ext}`,
+        initSymbol,
+        sourceLabel: options.entry,
+        bindings,
+        skipped,
+      });
+      const filePath = path.join(outputDir, fileName);
+      fs.writeFileSync(filePath, content, "utf-8");
+      written.push(filePath);
+    }
+    return written;
   }
 
   /** Convert absolute path to relative path from project root, then mangle for C */
